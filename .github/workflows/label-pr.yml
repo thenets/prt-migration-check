@@ -3,8 +3,7 @@
 #
 # Labeling needs `pull-requests: write`, which the default token does NOT grant
 # to `pull_request` runs triggered by forks. This workflow therefore runs as a
-# `workflow_run` finisher: the "CI Pre-commit" workflow runs on every PR (with a
-# read-only token for forks) and uploads the PR number as an artifact; this
+# `workflow_run` finisher: the "CI Pre-commit" workflow runs on every PR; this
 # workflow then runs in the base-repo context — where the default token DOES have
 # write access — and labels the PR.
 #
@@ -13,7 +12,9 @@
 # `workflow_run` pattern is the supported, admin-independent replacement and is
 # already used by this repo's SonarCloud and OpenAPI comment workflows.
 #
-# SECURITY: no fork code is checked out or executed here. The checkout pulls the
+# SECURITY: the target PR number is resolved from the trusted `workflow_run`
+# head SHA via the API, NOT from an artifact the fork-controlled producer could
+# forge. No fork code is checked out or executed here: the checkout pulls the
 # base repo (default branch) only for the labeler configuration, and
 # actions/labeler reads the PR diff through the API. Do NOT add steps that run
 # fork-controlled code (npm, make, etc.).
@@ -38,26 +39,40 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download PR number
-        id: download
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: precommit-pr_number
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-        continue-on-error: true
-
-      - name: Skip if no PR number
-        if: steps.download.outcome == 'failure'
-        run: echo "No precommit-pr_number artifact — nothing to label."
-
-      - name: Read PR number
-        if: steps.download.outcome == 'success'
+      - name: Resolve PR from run head
         id: pr
-        run: echo "number=$(cat pr_number.txt)" >> "$GITHUB_OUTPUT"
+        uses: actions/github-script@373c709c69115d41ff229c7e5df9f8788daa9553 # v9
+        with:
+          script: |
+            // Resolve the target PR from trusted workflow_run metadata only.
+            // workflow_run.pull_requests[] is empty for fork PRs, and the
+            // commits->PRs API does not reliably return open fork PRs, so query
+            // open PRs by head (owner:branch) and confirm the head SHA matches.
+            const run = context.payload.workflow_run;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const headOwner = run.head_repository.owner.login;
+            const { data: prs } = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: 'open',
+              head: `${headOwner}:${run.head_branch}`,
+            });
+            const match = prs.find((pr) =>
+              pr.head.sha === run.head_sha &&
+              pr.head.repo &&
+              pr.head.repo.full_name === run.head_repository.full_name &&
+              pr.base.repo.full_name === `${owner}/${repo}`
+            );
+            if (!match) {
+              core.info('No matching open PR for this run head — nothing to label.');
+              core.setOutput('number', '');
+              return;
+            }
+            core.setOutput('number', String(match.number));
 
       - name: Apply labels
-        if: steps.download.outcome == 'success'
+        if: steps.pr.outputs.number != ''
         uses: actions/labeler@f27b608878404679385c85cfa523b85ccb86e213 # v6.1.0
         with:
           sync-labels: true
