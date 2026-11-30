@@ -1,0 +1,2 @@
+Harness scenario C: fork PR on a branch whose name matches the MintMaker guard prefix.
+The guard if: passes on name alone, but because the head repo is a fork, GitHub downgrades the token to read-only, so the commit-via-API step should fail. This checks whether the branch-prefix guard is backstopped by token scoping.
