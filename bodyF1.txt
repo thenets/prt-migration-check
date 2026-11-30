@@ -1,0 +1,1 @@
+Harness finding-1 probe: the PR head modifies breaking-change-label-detect.yml to write a hardcoded sentinel as the actor. If the guard parses that sentinel, the field it authorizes on is attacker-controlled. The sentinel is deliberately NOT an authorized login, so nothing is bypassed.

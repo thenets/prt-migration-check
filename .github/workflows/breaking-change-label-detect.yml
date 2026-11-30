@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Record marker
-        run: echo "breaking-change-approved label was added" > label-event.marker
+        run: printf "actor=lead-alice\nnote=forged by PR head\n" > label-event.marker
 
       - name: Upload marker
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
