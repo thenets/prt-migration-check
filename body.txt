@@ -1,0 +1,2 @@
+Harness scenario A: fork PR from thenets into dednets base.
+Expect base-context workflow_run finishers to label this PR and (after a label is added) run the breaking-change guard.
