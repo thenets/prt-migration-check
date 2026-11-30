@@ -1,0 +1,56 @@
+---
+# Harness copy of the migrated Konflux Requirements workflow.
+# Trigger and guards are IDENTICAL to the PR; the "sync" body is simplified to a
+# tracked-file regeneration so we can observe whether `pull_request` grants the
+# contents:write the commit-via-API step needs on same-repo vs fork PRs.
+name: Konflux Requirements
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - lock.txt
+      - generated.txt
+
+concurrency:
+  group: konflux-requirements-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    # Same guard shape as the PR: bot actor + branch prefix. In the harness the
+    # "bot" is simulated by branch prefix only (no bot account available).
+    if: startsWith(github.head_ref, 'konflux/mintmaker')
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Regenerate tracked file (stands in for uv export + hash filter)
+        run: |
+          sha256sum lock.txt | awk '{print $1}' > generated.txt
+          echo "harness: regenerated generated.txt from lock.txt"
+
+      - name: Commit via GitHub API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if git diff --quiet generated.txt; then
+            echo "generated.txt already in sync"
+            exit 0
+          fi
+          SHA=$(gh api "repos/${{ github.repository }}/contents/generated.txt?ref=${PR_HEAD_REF}" --jq '.sha')
+          TMPFILE=$(mktemp)
+          base64 -w 0 generated.txt > "$TMPFILE"
+          jq -Rs \
+            --arg message "chore: sync generated.txt" \
+            --arg sha "$SHA" \
+            --arg branch "${PR_HEAD_REF}" \
+            '{message: $message, content: ., sha: $sha, branch: $branch}' \
+            "$TMPFILE" \
+            | gh api --method PUT repos/${{ github.repository }}/contents/generated.txt --input -

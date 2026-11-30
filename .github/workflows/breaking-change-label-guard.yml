@@ -1,0 +1,175 @@
+---
+# Restrict who may apply the privileged `breaking-change-approved` label.
+#
+# GitHub has no native per-label permission, so this guard enforces it: when the
+# label is added, it verifies the actor who added it is a member of the
+# `syntara-leads` team. If not, it fails the check, removes the label, and posts
+# a PR comment explaining why. This is the enforcement point for the AO REST API
+# Versioning and Deprecation Policy — the label sanctions an in-place breaking
+# change only for a CVE/critical security vulnerability with no non-breaking
+# remediation, after escalation to engineering and BU leadership.
+#
+# This is the privileged half of the guard. The read-only
+# "Breaking Change Label Detect" workflow runs on the `labeled` event (safe for
+# forks, no secrets) and records the event as an artifact; this workflow runs as
+# a `workflow_run` finisher in the base-repo context, where it has the org-read
+# token and write access. This split replaces an earlier `pull_request_target`
+# trigger, which GitHub blocks by default on public repositories from 2026-12-02.
+#
+# Team membership requires a `read:org` scoped token. Provision the
+# `SYNTARA_LEADS_READ_TOKEN` secret (a fine-grained PAT or GitHub App token with
+# organization "Members: read"). If it is missing, the guard fails fast with a
+# clear configuration error (a preflight step) rather than silently falling back
+# to a token that cannot read team membership.
+name: Breaking Change Label Guard
+
+on:
+  workflow_run:
+    workflows: ["Breaking Change Label Detect"]
+    types: [completed]
+
+concurrency:
+  group: breaking-change-label-guard-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+  actions: read
+
+jobs:
+  verify-label-authority:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      # HARNESS STUB: the real workflow verifies org-read token presence here.
+      - name: Ensure org-read token is configured (stub)
+        run: echo "harness: skipping org-read token preflight"
+
+      - name: Download label event
+        id: download
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: breaking-change-label-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+        continue-on-error: true
+
+      - name: Skip if no label event
+        if: steps.download.outcome == 'failure'
+        run: echo "No breaking-change-label-event artifact — the privileged label was not added. Nothing to do."
+
+      - name: Parse label event
+        if: steps.download.outcome == 'success'
+        id: event
+        run: |
+          # shellcheck disable=SC2129
+          grep -E '^(pr_number|head_sha|actor|label)=' label-event.txt >> "$GITHUB_OUTPUT"
+
+      # HARNESS STUB: replaces the real syntara-leads team API lookup with a
+      # fixed allow-list. The INPUT is unchanged: `actor` still comes from the
+      # artifact via steps.event.outputs.actor, so the trust boundary under test
+      # is preserved. Authorized logins in this harness: "lead-alice".
+      - name: Verify actor is a member of syntara-leads (stub)
+        if: steps.download.outcome == 'success'
+        id: membership
+        env:
+          ACTOR: ${{ steps.event.outputs.actor }}
+        run: |
+          AUTHORIZED="lead-alice"
+          if [ "$ACTOR" = "$AUTHORIZED" ]; then
+            echo "is_member=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_member=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Enforce label authority
+        if: steps.download.outcome == 'success'
+        uses: actions/github-script@373c709c69115d41ff229c7e5df9f8788daa9553 # v9
+        with:
+          # Writes (label removal, comment, check run) use the default token,
+          # which has write access in the base-repo context.
+          github-token: ${{ github.token }}
+          script: |
+            const org = context.repo.owner;
+            const repo = context.repo.repo;
+            const team = 'syntara-leads';
+            const label = process.env.LABEL;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const headSha = process.env.HEAD_SHA;
+            const actor = process.env.ACTOR;
+            const isMember = process.env.IS_MEMBER === 'true';
+
+            const checkName = 'Breaking Change Label Authority';
+
+            if (isMember) {
+              core.info(`'${actor}' is an active member of '${org}/${team}'. Label authorized.`);
+              await github.rest.checks.create({
+                owner: org,
+                repo,
+                name: checkName,
+                head_sha: headSha,
+                status: 'completed',
+                conclusion: 'success',
+                output: {
+                  title: 'Authorized',
+                  summary: `'${actor}' is an authorized member of ${org}/${team}.`,
+                },
+              });
+              return;
+            }
+
+            // Unauthorized: remove the label, comment, record a failing check.
+            try {
+              await github.rest.issues.removeLabel({
+                owner: org,
+                repo,
+                issue_number: prNumber,
+                name: label,
+              });
+            } catch (err) {
+              core.warning(`Failed to remove label '${label}': ${err.status || ''} ${err.message}`);
+            }
+
+            const body =
+              `### 🚫 \`${label}\` label removed\n\n` +
+              `@${actor} is not an authorized member of the **${team}** team, so the ` +
+              `privileged \`${label}\` label has been removed.\n\n` +
+              `Per the AO REST API Versioning and Deprecation Policy, this label sanctions an ` +
+              `**in-place breaking change** only for a CVE / critical security vulnerability with ` +
+              `no non-breaking remediation, after escalation to ` +
+              `engineering and BU leadership (Senior Director or above). Only members of ` +
+              `\`${org}/${team}\` may apply it.\n\n` +
+              `If this override is warranted, ask a member of **${team}** to review and re-apply the label.`;
+
+            await github.rest.issues.createComment({
+              owner: org,
+              repo,
+              issue_number: prNumber,
+              body,
+            });
+
+            await github.rest.checks.create({
+              owner: org,
+              repo,
+              name: checkName,
+              head_sha: headSha,
+              status: 'completed',
+              conclusion: 'failure',
+              output: {
+                title: 'Unauthorized label removed',
+                summary:
+                  `'${actor}' is not authorized to apply the '${label}' label; it has been removed.`,
+              },
+            });
+
+            core.setFailed(
+              `'${actor}' is not authorized to apply the '${label}' label; it has been removed.`
+            );
+        env:
+          LABEL: ${{ steps.event.outputs.label }}
+          PR_NUMBER: ${{ steps.event.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.event.outputs.head_sha }}
+          ACTOR: ${{ steps.event.outputs.actor }}
+          IS_MEMBER: ${{ steps.membership.outputs.is_member }}
