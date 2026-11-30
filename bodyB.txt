@@ -1,0 +1,2 @@
+Harness scenario B: same-repo (non-fork) branch named like a MintMaker branch.
+Expect pull_request to keep contents:write, so the commit-via-API sync succeeds.

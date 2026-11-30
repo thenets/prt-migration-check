@@ -45,7 +45,8 @@ jobs:
     steps:
       # HARNESS STUB: the real workflow verifies org-read token presence here.
       - name: Ensure org-read token is configured (stub)
-        run: echo "harness: skipping org-read token preflight"
+        run: |
+          echo "harness - skipping org-read token preflight"
 
       - name: Download label event
         id: download

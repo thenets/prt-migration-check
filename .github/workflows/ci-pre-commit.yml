@@ -24,7 +24,8 @@ jobs:
           persist-credentials: false
 
       - name: Simulated pre-commit
-        run: echo "harness: pre-commit would run here (read-only token on fork PRs)"
+        run: |
+          echo "harness - pre-commit would run here (read-only token on fork PRs)"
 
       # Expose the PR number so the workflow_run-based "Label PR" workflow can
       # identify the PR (workflow_run runs have write access; this one does not).
