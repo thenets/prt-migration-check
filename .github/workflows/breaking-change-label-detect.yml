@@ -33,7 +33,7 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          ACTOR: ${{ github.event.sender.login }}
+          ACTOR: HARNESS-HEAD-CONTROLLED  # sentinel: proves the PR head controls this field
           LABEL: ${{ github.event.label.name }}
         run: |
           {
